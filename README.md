@@ -56,6 +56,13 @@ This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC m
    NEXT_BOOT_TIME=LINUX_DATE_STRING (Like 'tomorrow 03:50')
    ```
 
+   Optional: `HC_PING_URL=https://hc-ping.com/YOUR-UUID` sends a
+   [Healthchecks.io](https://healthchecks.io) ping on every run. The script pings
+   `/start` when it begins, a success when the Hyper Backup task's last run
+   succeeded today, and `/fail` when it did not (or did not run at all) or DSM
+   cannot be reached. A Pi that never wakes sends nothing, which Healthchecks.io
+   reports as late. Set the check's schedule to the cron line below.
+
 7. Run script
 
    ```shell
@@ -88,6 +95,14 @@ This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC m
    ```
 
 7. Check crontab task with `crontab -l`
+
+## Tests
+
+```shell
+python -m unittest -v
+```
+
+The tests stub DSM, the RTC and the shutdown, so they are safe to run anywhere.
 
 ## License
 
