@@ -1,20 +1,18 @@
-"""Tests for main.py without DSM, the RTC or a shutdown.
+"""Tests for main.py without Healthchecks.io, the RTC or a shutdown.
 
 Run with: python -m unittest -v
-The third-party modules are replaced by stubs, and subprocess.run is always
-patched, so nothing here can halt the machine.
+dotenv and requests are replaced by stubs, and subprocess.run is always
+patched where main() runs, so nothing here can halt the machine.
 """
+import datetime as dt
 import sys
 import types
 import unittest
 from unittest import mock
 
-# Stub the third-party modules before importing main.
-for name in ("dotenv", "synology_api", "pyotp", "requests"):
+for name in ("dotenv", "requests"):
     sys.modules.setdefault(name, types.ModuleType(name))
 sys.modules["dotenv"].load_dotenv = lambda *a, **k: None
-sys.modules["synology_api"].core_backup = types.SimpleNamespace(Backup=None)
-sys.modules["pyotp"].TOTP = lambda secret: types.SimpleNamespace(now=lambda: "000000")
 
 
 class RequestException(Exception):
@@ -22,107 +20,91 @@ class RequestException(Exception):
 
 
 sys.modules["requests"].RequestException = RequestException
-sys.modules["requests"].post = None
+sys.modules["requests"].get = None
 
 import main  # noqa: E402
 
-TODAY = "2026/12/03"
+TZ = dt.timezone(dt.timedelta(hours=8))
+AT_0430 = dt.datetime(2026, 12, 4, 4, 30, tzinfo=TZ)
+AT_0715 = dt.datetime(2026, 12, 4, 7, 15, tzinfo=TZ)
 
 
-def result(outcome="done", success="2026/12/03 04:18:02"):
-    return {"last_bkp_result": outcome, "last_bkp_success_time": success, "last_bkp_error": ""}
+def response(last_ping):
+    checks = [{"name": "nas-rsync-to-pi", "last_ping": last_ping}]
+    return mock.Mock(raise_for_status=lambda: None, json=lambda: {"checks": checks})
 
 
-class FakeBackup:
-    def __init__(self, statuses, last_result):
-        self.statuses = list(statuses)
-        self.last_result = last_result
+class HaltReason(unittest.TestCase):
+    def reason(self, current, ping=None, busy=False, key="ro-key"):
+        get = mock.Mock(return_value=response(ping))
+        with mock.patch.object(main, "hc_api_key", key), \
+                mock.patch.object(main.requests, "get", get, create=True), \
+                mock.patch.object(main, "rsync_busy", return_value=busy):
+            return main.halt_reason(current), get
 
-    def __call__(self, *args, **kwargs):
-        return self
+    def test_todays_report_halts(self):
+        reason, get = self.reason(AT_0430, "2026-12-03T20:12:00+00:00")  # 04:12 in UTC+8
+        self.assertIn("reported today's backup at 04:12", reason)
+        self.assertEqual(get.call_args.kwargs["params"], {"slug": "nas-rsync-to-pi"})
+        self.assertEqual(get.call_args.kwargs["headers"], {"X-Api-Key": "ro-key"})
 
-    def backup_task_status(self, taskid):
-        return {"data": {"status": self.statuses.pop(0), "progress": {"progress": 50}}}
+    def test_todays_report_but_rsync_busy_waits(self):
+        reason, _ = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", busy=True)
+        self.assertIsNone(reason)
 
-    def backup_task_result(self, taskid):
-        return {"data": self.last_result}
+    def test_yesterdays_report_waits(self):
+        reason, _ = self.reason(AT_0430, "2026-12-02T20:12:00+00:00")
+        self.assertIsNone(reason)
 
+    def test_report_before_wait_since_waits(self):
+        reason, _ = self.reason(AT_0430, "2026-12-03T19:30:00+00:00")  # 03:30 local
+        self.assertIsNone(reason)
 
-class BackupSucceededToday(unittest.TestCase):
-    def test_done_today(self):
-        self.assertTrue(main.backup_succeeded_today(result(), TODAY))
+    def test_no_ping_yet_waits(self):
+        reason, _ = self.reason(AT_0430, None)
+        self.assertIsNone(reason)
 
-    def test_done_but_last_success_yesterday(self):
-        self.assertFalse(main.backup_succeeded_today(result(success="2026/12/02 04:18:02"), TODAY))
+    def test_deadline_and_idle_halts(self):
+        reason, _ = self.reason(AT_0715, None, busy=False)
+        self.assertIn("no report by 07:00", reason)
 
-    def test_failed_or_partial(self):
-        for outcome in ("fail", "partial", "suspend", "none"):
-            self.assertFalse(main.backup_succeeded_today(result(outcome=outcome), TODAY))
+    def test_deadline_but_rsync_busy_waits(self):
+        reason, _ = self.reason(AT_0715, None, busy=True)
+        self.assertIsNone(reason)
 
-    def test_missing_fields(self):
-        self.assertFalse(main.backup_succeeded_today({}, TODAY))
+    def test_no_key_falls_back_to_the_deadline(self):
+        reason, get = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", key=None)
+        self.assertIsNone(reason)
+        get.assert_not_called()
+
+    def test_healthchecks_unreachable_waits(self):
+        get = mock.Mock(side_effect=RequestException("timeout"))
+        with mock.patch.object(main, "hc_api_key", "ro-key"), \
+                mock.patch.object(main.requests, "get", get, create=True), \
+                mock.patch.object(main, "rsync_busy", return_value=False):
+            self.assertIsNone(main.halt_reason(AT_0430))
 
 
 class Main(unittest.TestCase):
-    def run_main(self, backup, raises=None):
-        pings = []
-        post = mock.Mock(side_effect=lambda url, data, timeout: pings.append(url))
-        with mock.patch.object(main, "hc_ping_url", "https://hc.example.com/pi"), \
-                mock.patch.object(main.requests, "post", post, create=True), \
-                mock.patch.object(main.core_backup, "Backup", backup), \
-                mock.patch.object(main.time, "strftime", return_value=TODAY), \
-                mock.patch.object(main.time, "sleep"), \
+    def test_waits_then_sets_the_alarm_and_halts(self):
+        reasons = iter([None, None, "the NAS reported today's backup at 04:12"])
+        with mock.patch.object(main, "halt_reason", side_effect=lambda current: next(reasons)), \
+                mock.patch.object(main.time, "sleep") as sleep, \
                 mock.patch.object(main.subprocess, "run") as run:
-            if raises:
-                with self.assertRaises(raises):
-                    main.main()
-            else:
-                main.main()
-        return pings, run
-
-    def test_success_pings_and_halts(self):
-        pings, run = self.run_main(FakeBackup(["none"], result()))
-        self.assertEqual(pings, ["https://hc.example.com/pi/start", "https://hc.example.com/pi"])
-        self.assertEqual(run.call_args_list[-1].args[0], "sudo halt")
-
-    def test_waits_for_a_running_backup(self):
-        backup = FakeBackup(["backup", "backup", "none"], result())
-        pings, _ = self.run_main(backup)
-        self.assertEqual(backup.statuses, [])
-        self.assertEqual(pings[-1], "https://hc.example.com/pi")
-
-    def test_failed_backup_pings_fail_and_still_halts(self):
-        pings, run = self.run_main(FakeBackup(["none"], result(outcome="fail")))
-        self.assertEqual(pings[-1], "https://hc.example.com/pi/fail")
-        self.assertEqual(run.call_args_list[-1].args[0], "sudo halt")
-
-    def test_no_backup_today_pings_fail(self):
-        pings, _ = self.run_main(FakeBackup(["none"], result(success="2026/12/02 04:18:02")))
-        self.assertEqual(pings[-1], "https://hc.example.com/pi/fail")
-
-    def test_dsm_unreachable_pings_fail_and_stays_on(self):
-        def unreachable(*args, **kwargs):
-            raise ConnectionError("no route to host")
-
-        pings, run = self.run_main(unreachable, raises=ConnectionError)
-        self.assertEqual(pings, ["https://hc.example.com/pi/start", "https://hc.example.com/pi/fail"])
-        run.assert_not_called()
+            main.main()
+        self.assertEqual(sleep.call_count, 2)
+        commands = [c.args[0] for c in run.call_args_list]
+        self.assertIn("wakealarm", commands[1])
+        self.assertEqual(commands[-1], "sudo halt")
 
 
-class HcPing(unittest.TestCase):
-    def test_no_url_sends_nothing(self):
-        post = mock.Mock()
-        with mock.patch.object(main, "hc_ping_url", None), \
-                mock.patch.object(main.requests, "post", post, create=True):
-            main.hc_ping("/start")
-        post.assert_not_called()
-
-    def test_a_failed_ping_is_not_fatal(self):
-        post = mock.Mock(side_effect=RequestException("timeout"))
-        with mock.patch.object(main, "hc_ping_url", "https://hc.example.com/pi"), \
-                mock.patch.object(main.requests, "post", post, create=True):
-            main.hc_ping("/start")
-        post.assert_called_once()
+class RsyncBusy(unittest.TestCase):
+    def test_reads_established_connections_on_873(self):
+        with mock.patch.object(main.subprocess, "run", return_value=mock.Mock(stdout="ESTAB 0 0 ...\n")) as run:
+            self.assertTrue(main.rsync_busy())
+        self.assertEqual(run.call_args.args[0], ["ss", "-Htn", "state", "established", "( sport = :873 )"])
+        with mock.patch.object(main.subprocess, "run", return_value=mock.Mock(stdout="")):
+            self.assertFalse(main.rsync_busy())
 
 
 if __name__ == "__main__":
