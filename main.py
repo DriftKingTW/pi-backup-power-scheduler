@@ -1,98 +1,85 @@
 from dotenv import load_dotenv
+import datetime as dt
 import os
-from synology_api import core_backup
-import pyotp
 import requests
-import time
 import subprocess
+import time
 
 load_dotenv()
 
-dsm_ip = os.getenv("DSM_IP")
-dsm_port = os.getenv("DSM_PORT")
-dsm_account = os.getenv("DSM_ACCOUNT")
-dsm_password = os.getenv("DSM_PASSWORD")
-dsm_totp_secret = os.getenv("DSM_TOTP_SECRET")
 next_boot_time = os.getenv("NEXT_BOOT_TIME")
-# Optional Healthchecks.io ping URL: alerts when the Pi never wakes, DSM cannot
-# be reached, or today's backup did not succeed.
-hc_ping_url = os.getenv("HC_PING_URL")
+# The NAS, not the Pi, reads the backup's result: it pings a Healthchecks.io
+# check once today's backup has finished (or failed). The Pi only needs a
+# read-only API key to see that ping, and no DSM login at all.
+hc_api_key = os.getenv("HC_API_KEY_READONLY")
+hc_check_slug = os.getenv("HC_CHECK_SLUG", "nas-rsync-to-pi")
+# A ping after this time today means the NAS has judged today's backup.
+wait_since = os.getenv("WAIT_SINCE", "04:00")
+# Without that ping, halt anyway from this time on, once rsync is idle.
+halt_deadline = os.getenv("HALT_DEADLINE", "07:00")
 
-BACKUP_TASK_ID = 1
+HC_API = "https://healthchecks.io/api/v3/checks/"
+POLL_SECONDS = 60
 
 
-def hc_ping(suffix="", body=""):
-    """Ping Healthchecks.io; never let a failed ping stop the shutdown."""
-    if not hc_ping_url:
-        return
+def now():
+    return dt.datetime.now().astimezone()
+
+
+def today_at(hhmm, current):
+    hour, minute = (int(part) for part in hhmm.split(":"))
+    return current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def last_ping():
+    """The check's last success or failure ping, or None if unknown."""
+    if not hc_api_key:
+        return None
     try:
-        requests.post(hc_ping_url + suffix, data=body.encode(), timeout=10)
-    except requests.RequestException as error:
-        print(f"Healthchecks.io ping failed: {error}")
+        response = requests.get(
+            HC_API, params={"slug": hc_check_slug}, headers={"X-Api-Key": hc_api_key}, timeout=15
+        )
+        response.raise_for_status()
+        checks = response.json().get("checks", [])
+    except (requests.RequestException, ValueError) as error:
+        print(f"Could not read Healthchecks.io: {error}")
+        return None
+    if not checks or not checks[0].get("last_ping"):
+        return None
+    return dt.datetime.fromisoformat(checks[0]["last_ping"])
 
 
-def backup_succeeded_today(result, today):
-    """True when the task's last run succeeded on `today` ("YYYY/MM/DD").
-
-    A backup that did not run today keeps yesterday's success time, so a
-    missed run counts as a failure too.
-    """
-    return result.get("last_bkp_result") == "done" and str(
-        result.get("last_bkp_success_time", "")
-    ).startswith(today)
-
-
-def summarize(result):
-    return (
-        f"result={result.get('last_bkp_result')} "
-        f"last_success={result.get('last_bkp_success_time')} "
-        f"error={result.get('last_bkp_error') or '-'}"
+def rsync_busy():
+    """True while the NAS has a connection open to the rsync daemon."""
+    result = subprocess.run(
+        ["ss", "-Htn", "state", "established", "( sport = :873 )"],
+        capture_output=True,
+        text=True,
     )
+    return bool(result.stdout.strip())
+
+
+def halt_reason(current):
+    """Why the Pi may halt now, or None to keep waiting."""
+    pinged = last_ping()
+    if pinged is not None and pinged >= today_at(wait_since, current):
+        return f"the NAS reported today's backup at {pinged.astimezone():%H:%M}"
+    if current >= today_at(halt_deadline, current) and not rsync_busy():
+        return f"no report by {halt_deadline} and rsync is idle"
+    return None
 
 
 def main():
-    hc_ping("/start")
-
-    try:
-        # Calculate TOTP
-        totp = pyotp.TOTP(dsm_totp_secret)
-
-        # Login to DSM
-        backup_service = core_backup.Backup(
-            dsm_ip,
-            dsm_port,
-            dsm_account,
-            dsm_password,
-            secure=True,
-            cert_verify=False,
-            dsm_version=7,
-            debug=True,
-            otp_code=totp.now(),
-        )
-
-        # Get backup task status
-        backup_task_status = backup_service.backup_task_status(taskid=BACKUP_TASK_ID)
-
-        # Check if backup is running, if so wait until it's done
-        while backup_task_status["data"]["status"] == "backup":
-            progress = backup_task_status["data"]["progress"]["progress"]
-            print(f"Backup Running! Progress: {progress}")
-            time.sleep(30)
-            backup_task_status = backup_service.backup_task_status(taskid=BACKUP_TASK_ID)
-
-        result = backup_service.backup_task_result(taskid=BACKUP_TASK_ID)["data"]
-    except Exception as error:
-        # Leave the Pi running, as before, so it can be looked at.
-        hc_ping("/fail", f"could not read the backup from DSM: {error}")
-        raise
-
-    if backup_succeeded_today(result, time.strftime("%Y/%m/%d")):
-        hc_ping("", summarize(result))
-    else:
-        hc_ping("/fail", summarize(result))
+    while True:
+        reason = halt_reason(now())
+        if reason:
+            print(f"Halting: {reason}.")
+            break
+        print("Waiting for the NAS to report today's backup...")
+        time.sleep(POLL_SECONDS)
 
     # Clear wakealarm
-    print("Not running, setting RTC wakealarm and shutting down the pi.")
+    print("Setting RTC wakealarm and shutting down the pi.")
     subprocess.run("sudo sh -c 'echo 0 > /sys/class/rtc/rtc0/wakealarm'", shell=True)
 
     # Set wakealarm

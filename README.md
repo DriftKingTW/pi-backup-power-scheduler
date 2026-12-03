@@ -4,8 +4,7 @@
 
 This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC module) running as a backup server for DSM HyperBackup. It lets you shut down your Raspberry Pi to save energy after the backup is done and then automatically start it up before the next backup event.
 
-🎁 Special thanks to [N4S4](https://github.com/N4S4)'s Python wrapper: [synology-api
-](https://github.com/N4S4/synology-api)
+The Pi never logs in to DSM. Instead, a job on the NAS reads the backup's result after it finishes and pings a [Healthchecks.io](https://healthchecks.io) check (see [nas-gdrive-backup](https://github.com/DriftKingTW/nas-gdrive-backup)'s `check-hyperbackup.sh`; that repo is private, the idea is simple). The Pi polls that check with a **read-only** API key and halts once today's ping has arrived, success or failure. If no ping has come by `HALT_DEADLINE` (07:00 by default), it halts anyway as soon as no rsync connection is open. So the off-site Pi holds no NAS credentials, and a password change on the NAS cannot keep it running.
 
 ## Installation
 
@@ -48,20 +47,13 @@ This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC m
    ```
 
    ```dotenv
-   DSM_IP=YOUR_SYNOLOGY_DSM_IP
-   DSM_PORT=HTTPS_DEFAULT_5001
-   DSM_ACCOUNT=YOUR_ACCOUNT
-   DSM_PASSWORD=YOUR_PASSWORD
-   DSM_TOTP_SECRET=YOUR_TOTP_SECRET
    NEXT_BOOT_TIME=LINUX_DATE_STRING (Like 'tomorrow 03:50')
+   HC_API_KEY_READONLY=READ_ONLY_API_KEY_FROM_THE_HEALTHCHECKS_PROJECT
+   HC_CHECK_SLUG=SLUG_OF_THE_CHECK_THE_NAS_PINGS (default nas-rsync-to-pi)
+   WAIT_SINCE=04:00     # a ping after this time today counts as today's report
+   HALT_DEADLINE=07:00  # without a report, halt from this time once rsync is idle
    ```
 
-   Optional: `HC_PING_URL=https://hc-ping.com/YOUR-UUID` sends a
-   [Healthchecks.io](https://healthchecks.io) ping on every run. The script pings
-   `/start` when it begins, a success when the Hyper Backup task's last run
-   succeeded today, and `/fail` when it did not (or did not run at all) or DSM
-   cannot be reached. A Pi that never wakes sends nothing, which Healthchecks.io
-   reports as late. Set the check's schedule to the cron line below.
 
 7. Run script
 
@@ -102,7 +94,7 @@ This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC m
 python -m unittest -v
 ```
 
-The tests stub DSM, the RTC and the shutdown, so they are safe to run anywhere.
+The tests stub Healthchecks.io, the RTC and the shutdown, so they are safe to run anywhere.
 
 ## License
 
