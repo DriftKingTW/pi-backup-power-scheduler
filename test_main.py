@@ -48,6 +48,10 @@ class HaltReason(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"], {"slug": "nas-rsync-to-pi"})
         self.assertEqual(get.call_args.kwargs["headers"], {"X-Api-Key": "ro-key"})
 
+    def test_todays_report_but_rsync_busy_waits(self):
+        reason, _ = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", busy=True)
+        self.assertIsNone(reason)
+
     def test_yesterdays_report_waits(self):
         reason, _ = self.reason(AT_0430, "2026-12-02T20:12:00+00:00")
         self.assertIsNone(reason)

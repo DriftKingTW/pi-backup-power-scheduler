@@ -61,10 +61,13 @@ def rsync_busy():
 
 def halt_reason(current):
     """Why the Pi may halt now, or None to keep waiting."""
+    # Never halt under an open rsync connection, whatever the report says.
+    if rsync_busy():
+        return None
     pinged = last_ping()
     if pinged is not None and pinged >= today_at(wait_since, current):
         return f"the NAS reported today's backup at {pinged.astimezone():%H:%M}"
-    if current >= today_at(halt_deadline, current) and not rsync_busy():
+    if current >= today_at(halt_deadline, current):
         return f"no report by {halt_deadline} and rsync is idle"
     return None
 
