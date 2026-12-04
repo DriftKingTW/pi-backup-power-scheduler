@@ -4,7 +4,7 @@
 
 This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC module) running as a backup server for DSM HyperBackup. It lets you shut down your Raspberry Pi to save energy after the backup is done and then automatically start it up before the next backup event.
 
-The Pi never logs in to DSM. Instead, a job on the NAS reads the backup's result after it finishes and pings a [Healthchecks.io](https://healthchecks.io) check (see [nas-gdrive-backup](https://github.com/DriftKingTW/nas-gdrive-backup)'s `check-hyperbackup.sh`; that repo is private, the idea is simple). The Pi polls that check with a **read-only** API key and halts once today's ping has arrived, success or failure. If no ping has come by `HALT_DEADLINE` (07:00 by default), it halts anyway as soon as no rsync connection is open. So the off-site Pi holds no NAS credentials, and a password change on the NAS cannot keep it running.
+The Pi never logs in to DSM. Instead, a job on the NAS reads the backup's result after it finishes and pings a [Healthchecks.io](https://healthchecks.io) check (see [nas-gdrive-backup](https://github.com/DriftKingTW/nas-gdrive-backup)'s `check-hyperbackup.sh`; that repo is private, the idea is simple). The Pi polls that check with a **read-only** API key and halts once today's ping has arrived, success or failure. If no ping has come by `HALT_DEADLINE` (07:00 by default), it halts anyway as soon as no rsync connection or `btrfs scrub` is running. So the off-site Pi holds no NAS credentials, and a password change on the NAS cannot keep it running.
 
 ## Installation
 
@@ -49,9 +49,10 @@ The Pi never logs in to DSM. Instead, a job on the NAS reads the backup's result
    ```dotenv
    NEXT_BOOT_TIME=LINUX_DATE_STRING (Like 'tomorrow 03:50')
    HC_API_KEY_READONLY=READ_ONLY_API_KEY_FROM_THE_HEALTHCHECKS_PROJECT
-   HC_CHECK_SLUG=SLUG_OF_THE_CHECK_THE_NAS_PINGS (default nas-rsync-to-pi)
+   HC_CHECK_SLUG=SLUG_OF_THE_CHECK_THE_NAS_PINGS (default nas-rsync-to-offsite-pi)
    WAIT_SINCE=04:00     # a ping after this time today counts as today's report
-   HALT_DEADLINE=07:00  # without a report, halt from this time once rsync is idle
+   HALT_DEADLINE=07:00  # without a report, halt from this time once rsync and scrub are idle
+   BTRFS_POOL_PATH=/mnt/pool  # mountpoint checked for an active btrfs scrub (optional)
    ```
 
 

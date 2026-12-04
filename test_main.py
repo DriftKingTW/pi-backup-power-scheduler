@@ -30,26 +30,31 @@ AT_0715 = dt.datetime(2026, 12, 4, 7, 15, tzinfo=TZ)
 
 
 def response(last_ping):
-    checks = [{"name": "nas-rsync-to-pi", "last_ping": last_ping}]
+    checks = [{"name": "nas-rsync-to-offsite-pi", "last_ping": last_ping}]
     return mock.Mock(raise_for_status=lambda: None, json=lambda: {"checks": checks})
 
 
 class HaltReason(unittest.TestCase):
-    def reason(self, current, ping=None, busy=False, key="ro-key"):
+    def reason(self, current, ping=None, busy=False, scrubbing=False, key="ro-key"):
         get = mock.Mock(return_value=response(ping))
         with mock.patch.object(main, "hc_api_key", key), \
                 mock.patch.object(main.requests, "get", get, create=True), \
-                mock.patch.object(main, "rsync_busy", return_value=busy):
+                mock.patch.object(main, "rsync_busy", return_value=busy), \
+                mock.patch.object(main, "scrub_busy", return_value=scrubbing):
             return main.halt_reason(current), get
 
     def test_todays_report_halts(self):
         reason, get = self.reason(AT_0430, "2026-12-03T20:12:00+00:00")  # 04:12 in UTC+8
         self.assertIn("reported today's backup at 04:12", reason)
-        self.assertEqual(get.call_args.kwargs["params"], {"slug": "nas-rsync-to-pi"})
+        self.assertEqual(get.call_args.kwargs["params"], {"slug": "nas-rsync-to-offsite-pi"})
         self.assertEqual(get.call_args.kwargs["headers"], {"X-Api-Key": "ro-key"})
 
     def test_todays_report_but_rsync_busy_waits(self):
         reason, _ = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", busy=True)
+        self.assertIsNone(reason)
+
+    def test_todays_report_but_scrub_busy_waits(self):
+        reason, _ = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", scrubbing=True)
         self.assertIsNone(reason)
 
     def test_yesterdays_report_waits(self):
@@ -72,6 +77,10 @@ class HaltReason(unittest.TestCase):
         reason, _ = self.reason(AT_0715, None, busy=True)
         self.assertIsNone(reason)
 
+    def test_deadline_but_scrub_busy_waits(self):
+        reason, _ = self.reason(AT_0715, None, scrubbing=True)
+        self.assertIsNone(reason)
+
     def test_no_key_falls_back_to_the_deadline(self):
         reason, get = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", key=None)
         self.assertIsNone(reason)
@@ -81,7 +90,8 @@ class HaltReason(unittest.TestCase):
         get = mock.Mock(side_effect=RequestException("timeout"))
         with mock.patch.object(main, "hc_api_key", "ro-key"), \
                 mock.patch.object(main.requests, "get", get, create=True), \
-                mock.patch.object(main, "rsync_busy", return_value=False):
+                mock.patch.object(main, "rsync_busy", return_value=False), \
+                mock.patch.object(main, "scrub_busy", return_value=False):
             self.assertIsNone(main.halt_reason(AT_0430))
 
 
@@ -105,6 +115,25 @@ class RsyncBusy(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], ["ss", "-Htn", "state", "established", "( sport = :873 )"])
         with mock.patch.object(main.subprocess, "run", return_value=mock.Mock(stdout="")):
             self.assertFalse(main.rsync_busy())
+
+
+class ScrubBusy(unittest.TestCase):
+    def test_detects_running_and_finished_scrub(self):
+        running = mock.Mock(returncode=0, stdout="UUID: abc\nStatus:           running\n")
+        with mock.patch.object(main.subprocess, "run", return_value=running) as run:
+            self.assertTrue(main.scrub_busy())
+        self.assertEqual(run.call_args.args[0], ["sudo", "btrfs", "scrub", "status", "/mnt/pool"])
+
+        finished = mock.Mock(returncode=0, stdout="UUID: abc\nStatus:           finished\n")
+        with mock.patch.object(main.subprocess, "run", return_value=finished):
+            self.assertFalse(main.scrub_busy())
+
+    def test_ignores_errors_or_missing_btrfs(self):
+        failed = mock.Mock(returncode=1, stdout="")
+        with mock.patch.object(main.subprocess, "run", return_value=failed):
+            self.assertFalse(main.scrub_busy())
+        with mock.patch.object(main.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertFalse(main.scrub_busy())
 
 
 if __name__ == "__main__":

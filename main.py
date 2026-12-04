@@ -12,11 +12,13 @@ next_boot_time = os.getenv("NEXT_BOOT_TIME")
 # check once today's backup has finished (or failed). The Pi only needs a
 # read-only API key to see that ping, and no DSM login at all.
 hc_api_key = os.getenv("HC_API_KEY_READONLY")
-hc_check_slug = os.getenv("HC_CHECK_SLUG", "nas-rsync-to-pi")
+hc_check_slug = os.getenv("HC_CHECK_SLUG", "nas-rsync-to-offsite-pi")
 # A ping after this time today means the NAS has judged today's backup.
 wait_since = os.getenv("WAIT_SINCE", "04:00")
-# Without that ping, halt anyway from this time on, once rsync is idle.
+# Without that ping, halt anyway from this time on, once rsync and scrub are idle.
 halt_deadline = os.getenv("HALT_DEADLINE", "07:00")
+# btrfs mountpoint to check for an active scrub before halting.
+btrfs_pool_path = os.getenv("BTRFS_POOL_PATH", "/mnt/pool")
 
 HC_API = "https://healthchecks.io/api/v3/checks/"
 POLL_SECONDS = 60
@@ -59,16 +61,36 @@ def rsync_busy():
     return bool(result.stdout.strip())
 
 
+def scrub_busy():
+    """True while a btrfs scrub is actively running on the backup pool."""
+    if not btrfs_pool_path:
+        return False
+    try:
+        result = subprocess.run(
+            ["sudo", "btrfs", "scrub", "status", btrfs_pool_path],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    if result.returncode != 0:
+        return False
+    return any(
+        line.strip().startswith("Status:") and "running" in line.lower()
+        for line in result.stdout.splitlines()
+    )
+
+
 def halt_reason(current):
     """Why the Pi may halt now, or None to keep waiting."""
-    # Never halt under an open rsync connection, whatever the report says.
-    if rsync_busy():
+    # Never halt under an open rsync connection or active btrfs scrub.
+    if rsync_busy() or scrub_busy():
         return None
     pinged = last_ping()
     if pinged is not None and pinged >= today_at(wait_since, current):
         return f"the NAS reported today's backup at {pinged.astimezone():%H:%M}"
     if current >= today_at(halt_deadline, current):
-        return f"no report by {halt_deadline} and rsync is idle"
+        return f"no report by {halt_deadline} and rsync/scrub are idle"
     return None
 
 
