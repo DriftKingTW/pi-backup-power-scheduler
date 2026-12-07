@@ -1,0 +1,11 @@
+[Unit]
+Description=Take read-only btrfs snapshot of @hb before rsync starts
+After=local-fs.target mnt-pool.mount mnt-backup.mount
+Before=rsync.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pi-backup-snapshot.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly btrfs scrub and NVMe SMART check
+After=local-fs.target mnt-pool.mount network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# HC_PING_URL=https://hc-ping.com/<uuid> (root-only, mode 600)
+EnvironmentFile=-/etc/pi-backup/healthchecks.env
+ExecStart=/usr/local/sbin/pi-backup-scrub.sh

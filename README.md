@@ -6,6 +6,10 @@ This script is a backup power scheduler for Raspberry Pi 5 (or older Pi w/ RTC m
 
 The Pi never logs in to DSM. Instead, a job on the NAS reads the backup's result after it finishes and pings a [Healthchecks.io](https://healthchecks.io) check (see [nas-gdrive-backup](https://github.com/DriftKingTW/nas-gdrive-backup)'s `check-hyperbackup.sh`; that repo is private, the idea is simple). The Pi polls that check with a **read-only** API key and halts once today's ping has arrived, success or failure. If no ping has come by `HALT_DEADLINE` (07:00 by default), it halts anyway as soon as no rsync connection or `btrfs scrub` is running. So the off-site Pi holds no NAS credentials, and a password change on the NAS cannot keep it running.
 
+## System files on the Pi
+
+The Pi's own setup around this script (read-only snapshots at boot with a shrink guard, the monthly scrub reported to Healthchecks.io, the rsync daemon) lives in [`pi/`](pi/README.md), with paths that mirror the Pi's filesystem.
+
 ## Installation
 
 1. Creat a `Scripts` folder under `$HOME`
