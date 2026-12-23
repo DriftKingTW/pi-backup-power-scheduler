@@ -8,7 +8,7 @@ The Pi never logs in to DSM. Instead, a job on the NAS reads the backup's result
 
 ## System files on the Pi
 
-The Pi's own setup around this script (read-only snapshots at boot with a shrink guard, the monthly scrub reported to Healthchecks.io, the rsync daemon) lives in [`pi/`](pi/README.md), with paths that mirror the Pi's filesystem.
+The Pi's own setup around this script (read-only snapshots at boot with a shrink guard, both the snapshot and the monthly scrub reported to Healthchecks.io, the rsync daemon) lives in [`pi/`](pi/README.md), with paths that mirror the Pi's filesystem.
 
 ## Installation
 
