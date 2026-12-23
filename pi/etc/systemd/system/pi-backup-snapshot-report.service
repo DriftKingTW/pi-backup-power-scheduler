@@ -1,0 +1,13 @@
+[Unit]
+Description=Report this boot's snapshot and shrink guard to Healthchecks.io
+After=pi-backup-snapshot.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# HC_SNAPSHOT_PING_URL=https://hc-ping.com/<uuid> (root-only, mode 600)
+EnvironmentFile=-/etc/pi-backup/healthchecks.env
+ExecStart=/usr/local/sbin/pi-backup-snapshot-report.sh
+
+[Install]
+WantedBy=multi-user.target
