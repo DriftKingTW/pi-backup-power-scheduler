@@ -35,13 +35,23 @@ def response(last_ping):
 
 
 class HaltReason(unittest.TestCase):
-    def reason(self, current, ping=None, busy=False, scrubbing=False, key="ro-key"):
+    def reason(self, current, ping=None, busy=False, scrubbing=False, unit=False, key="ro-key"):
         get = mock.Mock(return_value=response(ping))
         with mock.patch.object(main, "hc_api_key", key), \
                 mock.patch.object(main.requests, "get", get, create=True), \
                 mock.patch.object(main, "rsync_busy", return_value=busy), \
-                mock.patch.object(main, "scrub_busy", return_value=scrubbing):
+                mock.patch.object(main, "scrub_busy", return_value=scrubbing), \
+                mock.patch.object(main, "scrub_unit_busy", return_value=unit):
             return main.halt_reason(current), get
+
+    def test_todays_report_but_scrub_unit_still_running_waits(self):
+        # The scrub itself has finished; the unit still has SMART and its ping to do.
+        reason, _ = self.reason(AT_0430, "2026-12-03T20:12:00+00:00", unit=True)
+        self.assertIsNone(reason)
+
+    def test_deadline_but_scrub_unit_still_running_waits(self):
+        reason, _ = self.reason(AT_0715, None, unit=True)
+        self.assertIsNone(reason)
 
     def test_todays_report_halts(self):
         reason, get = self.reason(AT_0430, "2026-12-03T20:12:00+00:00")  # 04:12 in UTC+8
@@ -134,6 +144,28 @@ class ScrubBusy(unittest.TestCase):
             self.assertFalse(main.scrub_busy())
         with mock.patch.object(main.subprocess, "run", side_effect=FileNotFoundError):
             self.assertFalse(main.scrub_busy())
+
+
+class ScrubUnitBusy(unittest.TestCase):
+    def state(self, value):
+        return mock.Mock(returncode=0, stdout=value + "\n")
+
+    def test_busy_while_the_unit_runs(self):
+        with mock.patch.object(main.subprocess, "run", return_value=self.state("activating")) as run:
+            self.assertTrue(main.scrub_unit_busy())
+        self.assertEqual(
+            run.call_args.args[0],
+            ["systemctl", "show", "--property=ActiveState", "--value", "pi-backup-scrub.service"],
+        )
+
+    def test_idle_once_the_oneshot_has_ended(self):
+        for value in ("inactive", "failed", ""):
+            with mock.patch.object(main.subprocess, "run", return_value=self.state(value)):
+                self.assertFalse(main.scrub_unit_busy(), value)
+
+    def test_ignores_missing_systemctl(self):
+        with mock.patch.object(main.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertFalse(main.scrub_unit_busy())
 
 
 if __name__ == "__main__":

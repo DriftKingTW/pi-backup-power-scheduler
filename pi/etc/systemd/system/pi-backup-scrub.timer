@@ -1,9 +1,13 @@
 [Unit]
-Description=Run monthly btrfs scrub and NVMe SMART check
+Description=Run the monthly btrfs scrub and NVMe SMART check at boot
 
+# The Pi is off at midnight and its root is a tmpfs overlay, so
+# OnCalendar=monthly with Persistent=true never fires: the stamp that
+# Persistent= needs lives in /var/lib/systemd/timers and is gone at every
+# boot. Instead, start the service at every boot; the script skips itself
+# once this month's run has finished (its own stamp is on the NVMe).
 [Timer]
-OnCalendar=monthly
-Persistent=true
+OnBootSec=1min
 
 [Install]
 WantedBy=timers.target

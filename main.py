@@ -19,6 +19,9 @@ wait_since = os.getenv("WAIT_SINCE", "04:00")
 halt_deadline = os.getenv("HALT_DEADLINE", "07:00")
 # btrfs mountpoint to check for an active scrub before halting.
 btrfs_pool_path = os.getenv("BTRFS_POOL_PATH", "/mnt/pool")
+# The unit that runs the scrub, then the SMART check and its Healthchecks.io
+# ping: the Pi must not halt in the seconds between the scrub and that ping.
+scrub_unit = os.getenv("SCRUB_UNIT", "pi-backup-scrub.service")
 
 HC_API = "https://healthchecks.io/api/v3/checks/"
 POLL_SECONDS = 60
@@ -81,10 +84,26 @@ def scrub_busy():
     )
 
 
+def scrub_unit_busy():
+    """True while the scrub unit runs (scrub, SMART check, then its ping)."""
+    if not scrub_unit:
+        return False
+    try:
+        result = subprocess.run(
+            ["systemctl", "show", "--property=ActiveState", "--value", scrub_unit],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    return result.stdout.strip() in ("activating", "active", "deactivating", "reloading")
+
+
 def halt_reason(current):
     """Why the Pi may halt now, or None to keep waiting."""
-    # Never halt under an open rsync connection or active btrfs scrub.
-    if rsync_busy() or scrub_busy():
+    # Never halt under an open rsync connection, an active btrfs scrub, or
+    # while the scrub unit still has its SMART check or ping to do.
+    if rsync_busy() or scrub_busy() or scrub_unit_busy():
         return None
     pinged = last_ping()
     if pinged is not None and pinged >= today_at(wait_since, current):
