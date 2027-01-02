@@ -65,4 +65,4 @@ docker run --rm --tmpfs /mnt/pool -v "$PWD":/repo:ro debian:12-slim bash /repo/p
 30 4 * * * /bin/bash -c 'source $HOME/Scripts/pi-backup-power-scheduler/venv/bin/activate && python $HOME/Scripts/pi-backup-power-scheduler/main.py'
 ```
 
-It never halts while `btrfs scrub` runs, so the monthly scrub (about 40 minutes for 920 GiB) finishes before the Pi shuts down.
+It never halts while `btrfs scrub` runs or `pi-backup-scrub.service` is still active, so the monthly scrub (about 40 minutes for 920 GiB), its SMART check and its Healthchecks.io ping all finish before the Pi shuts down.
